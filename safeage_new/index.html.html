@@ -1,0 +1,1498 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>SafeAge - 모바일 비식별 나이 인증</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Tesseract.js (100% 브라우저 로컬 OCR) -->
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <style>
+        html, body {
+            font-family: 'Noto Sans KR', 'Inter', sans-serif;
+            background-color: #f8fafc;
+            color: #0f172a;
+            max-width: 100vw;
+            overflow-x: hidden;
+            overscroll-behavior-y: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        /* 모바일 캔버스 드래그 시 스크롤 및 제스처 차단 */
+        .mask-canvas-wrap {
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+
+    <!-- 상단 컴팩트 모바일 헤더 -->
+    <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+        <div class="max-w-md mx-auto px-3.5 h-14 flex items-center justify-between gap-2">
+            <!-- 로고 -->
+            <div class="flex items-center gap-2 min-w-0">
+                <div class="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <i data-lucide="shield-check" class="w-4 h-4"></i>
+                </div>
+                <div class="truncate">
+                    <div class="flex items-center gap-1.5">
+                        <span class="font-extrabold text-base tracking-tight text-slate-900">SafeAge</span>
+                        <span id="sync-status-dot" class="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="실시간 동기화 활성"></span>
+                    </div>
+                    <p class="text-[10px] text-slate-500 font-medium truncate">생년월일 6자리 외 비식별 인증</p>
+                </div>
+            </div>
+
+            <!-- 탭 네비게이션 (일반 사용자: '나이 인증 제출', '내 제출 기록' 2개만 노출) -->
+            <nav aria-label="주요 메뉴" class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
+                <button type="button" id="tab-submit" onclick="switchView('submit')" class="px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all bg-white text-blue-600 shadow-sm flex items-center gap-1 min-h-[34px]">
+                    <i data-lucide="user-check" class="w-3.5 h-3.5"></i>
+                    <span>나이 인증 제출</span>
+                </button>
+                <button type="button" id="tab-history" onclick="switchView('history')" class="px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-600 hover:text-slate-900 flex items-center gap-1 min-h-[34px] relative">
+                    <i data-lucide="file-check-2" class="w-3.5 h-3.5"></i>
+                    <span>내 제출 기록</span>
+                    <span id="history-count-badge" class="hidden ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-slate-800 text-white">0</span>
+                </button>
+                <!-- 관리자 인증 완료 시에만 노출되는 탭 -->
+                <button type="button" id="tab-admin" onclick="switchView('admin')" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all text-indigo-700 hover:bg-indigo-50 flex items-center gap-1 min-h-[34px] relative">
+                    <i data-lucide="shield" class="w-3.5 h-3.5"></i>
+                    <span>관리자</span>
+                    <span id="admin-pending-badge" class="hidden ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">0</span>
+                </button>
+            </nav>
+        </div>
+    </header>
+
+    <!-- 모바일 보안 안내 바 -->
+    <div class="bg-blue-50 border-b border-blue-100">
+        <div class="max-w-md mx-auto px-3.5 py-2 flex items-center justify-between text-[11px] text-blue-900 font-medium">
+            <span class="flex items-center gap-1">
+                <i data-lucide="lock" class="w-3.5 h-3.5 text-blue-600 shrink-0"></i>
+                원본 미저장 · 기기 내 마스킹
+            </span>
+            <span class="flex items-center gap-1 font-bold text-rose-700">
+                <i data-lucide="flame" class="w-3.5 h-3.5 shrink-0"></i>
+                승인 즉시 파기
+            </span>
+        </div>
+    </div>
+
+    <!-- 메인 단일 컬럼 모바일 컨테이너 -->
+    <main class="flex-1 w-full max-w-md mx-auto px-3.5 pt-4 pb-28">
+
+        <!-- ======================================================= -->
+        <!-- 1. 인증자 제출 뷰 (기본 화면)                           -->
+        <!-- ======================================================= -->
+        <section id="view-submit" class="space-y-4">
+
+            <!-- 안내 및 샘플 테스트 카드 -->
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                    <div>
+                        <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-700 mb-1">
+                            STEP 1. 비식별 마스킹
+                        </span>
+                        <h1 class="text-base font-extrabold text-slate-900 leading-snug">
+                            생년월일 6자리만 남기고 다 가리세요
+                        </h1>
+                    </div>
+                    <button type="button" onclick="loadSampleCard()" class="shrink-0 px-2.5 py-2 rounded-xl bg-slate-100 active:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 min-h-[38px]">
+                        <i data-lucide="sparkles" class="w-3.5 h-3.5 text-amber-500"></i>
+                        샘플 테스트
+                    </button>
+                </div>
+
+                <p class="text-xs text-slate-600 leading-relaxed">
+                    신분증·학생증 사진을 올리면 AI가 <strong>생년월일 6자리(YYMMDD, 예: 070623)만</strong> 남기고 얼굴·이름·뒷자리·주소·발급일을 가립니다.
+                </p>
+
+                <!-- 2x2 간편 가이드 -->
+                <div class="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <div class="bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl px-2.5 py-2 font-bold flex items-center gap-1.5">
+                        <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i>
+                        <span>6자리 생년월일 노출</span>
+                    </div>
+                    <div class="bg-rose-50 text-rose-800 border border-rose-200 rounded-xl px-2.5 py-2 font-bold flex items-center gap-1.5">
+                        <i data-lucide="eye-off" class="w-3.5 h-3.5 text-rose-600 shrink-0"></i>
+                        <span>얼굴·이름·주소 가림</span>
+                    </div>
+                    <div class="bg-rose-50 text-rose-800 border border-rose-200 rounded-xl px-2.5 py-2 font-bold flex items-center gap-1.5">
+                        <i data-lucide="eye-off" class="w-3.5 h-3.5 text-rose-600 shrink-0"></i>
+                        <span>뒷자리·학번 가림</span>
+                    </div>
+                    <div class="bg-rose-50 text-rose-800 border border-rose-200 rounded-xl px-2.5 py-2 font-bold flex items-center gap-1.5">
+                        <i data-lucide="eye-off" class="w-3.5 h-3.5 text-rose-600 shrink-0"></i>
+                        <span>발급일자 가림</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 사진 업로드 박스 -->
+            <div id="upload-box" onclick="document.getElementById('photo-input').click()" class="bg-white rounded-2xl border-2 border-dashed border-slate-300 active:border-blue-500 p-7 text-center cursor-pointer shadow-sm transition-colors">
+                <input type="file" id="photo-input" accept="image/*" class="hidden" onchange="handlePhotoChange(event)">
+                <div class="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3">
+                    <i data-lucide="camera" class="w-7 h-7"></i>
+                </div>
+                <p class="text-sm font-extrabold text-slate-900">신분증 또는 학생증 사진 올리기</p>
+                <p class="text-xs text-slate-500 mt-1">
+                    터치하여 앨범에서 선택하거나 촬영하세요
+                </p>
+                <div class="mt-4 inline-flex items-center justify-center gap-1.5 px-5 py-3 rounded-xl bg-blue-600 active:bg-blue-700 text-white text-xs font-extrabold shadow-sm min-h-[44px]">
+                    <i data-lucide="image-plus" class="w-4 h-4"></i>
+                    <span>사진 선택하기</span>
+                </div>
+            </div>
+
+            <!-- 모바일 캔버스 편집기 -->
+            <div id="editor-box" class="hidden space-y-3">
+                <!-- 편집 도구 바 -->
+                <div class="bg-white rounded-2xl p-3 border border-slate-200 shadow-sm space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <!-- 마스킹 스타일 토글 -->
+                        <div class="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
+                            <button type="button" id="style-black-btn" onclick="setMaskStyle('black')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-white flex items-center gap-1 min-h-[36px]">
+                                <span class="w-2.5 h-2.5 rounded-sm bg-black border border-slate-500"></span>
+                                검은색
+                            </button>
+                            <button type="button" id="style-mosaic-btn" onclick="setMaskStyle('mosaic')" class="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 flex items-center gap-1 min-h-[36px]">
+                                <i data-lucide="grid" class="w-3.5 h-3.5"></i>
+                                모자이크
+                            </button>
+                        </div>
+
+                        <button type="button" onclick="resetEditorToUpload()" class="px-3 py-2 rounded-xl border border-slate-200 active:bg-slate-100 text-xs font-bold text-slate-700 flex items-center gap-1 min-h-[36px]">
+                            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                            사진 변경
+                        </button>
+                    </div>
+
+                    <!-- 실행 취소 / 모두 지우기 -->
+                    <div class="grid grid-cols-2 gap-2">
+                        <button type="button" id="btn-undo" onclick="undoMask()" disabled class="py-2 px-3 rounded-xl border border-slate-200 active:bg-slate-50 disabled:opacity-40 text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5 min-h-[40px]">
+                            <i data-lucide="undo-2" class="w-3.5 h-3.5"></i>
+                            실행 취소
+                        </button>
+                        <button type="button" id="btn-clear" onclick="clearAllMasks()" disabled class="py-2 px-3 rounded-xl border border-rose-200 active:bg-rose-50 disabled:opacity-40 text-xs font-bold text-rose-600 flex items-center justify-center gap-1.5 min-h-[40px]">
+                            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                            모두 지우기
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 캔버스 영역 (터치 스크롤 잠금 적용) -->
+                <div class="bg-slate-900 rounded-2xl p-3 border border-slate-800 shadow-inner relative">
+                    <!-- OCR 로딩 오버레이 -->
+                    <div id="ocr-overlay" class="hidden absolute inset-0 z-20 bg-slate-950/85 backdrop-blur-sm rounded-2xl flex flex-col items-center justify-center p-5 text-center">
+                        <div class="w-11 h-11 rounded-2xl bg-blue-600/20 border border-blue-400/40 flex items-center justify-center mb-2.5">
+                            <i data-lucide="scan-text" class="w-5 h-5 text-blue-400 animate-pulse"></i>
+                        </div>
+                        <p id="ocr-status-label" class="text-xs font-extrabold text-white">생년월일 6자리(YYMMDD) 찾는 중...</p>
+                        <p class="text-[11px] text-slate-400 mt-1">기기 내부에서 안전하게 분석 중입니다</p>
+                        <div class="w-44 h-2 bg-slate-800 rounded-full overflow-hidden mt-3">
+                            <div id="ocr-progress-fill" class="h-full bg-blue-500 transition-all duration-200" style="width: 20%"></div>
+                        </div>
+                    </div>
+
+                    <p class="text-[11px] text-slate-300 text-center mb-2 flex items-center justify-center gap-1">
+                        <i data-lucide="hand" class="w-3.5 h-3.5 text-blue-400 shrink-0"></i>
+                        손가락으로 드래그해 가릴 영역을 칠하세요
+                    </p>
+
+                    <div class="mask-canvas-wrap w-full flex items-center justify-center rounded-xl overflow-hidden bg-slate-800">
+                        <canvas id="mask-canvas" class="w-full h-auto block"></canvas>
+                    </div>
+                </div>
+
+                <!-- 식별 메모 입력 -->
+                <div class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm">
+                    <label for="applicant-memo" class="block text-xs font-bold text-slate-700 mb-1.5">
+                        인증자 닉네임 / 메모 (관리자 확인용)
+                    </label>
+                    <input type="text" id="applicant-memo" placeholder="예: 지민 / 오픈채팅 닉네임" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]">
+                </div>
+            </div>
+
+            <!-- 제출 완료 영수증 카드 -->
+            <div id="receipt-box" class="hidden bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4 text-center">
+                <div class="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                    <i data-lucide="badge-check" class="w-8 h-8"></i>
+                </div>
+                <div>
+                    <span class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 mb-1">
+                        제출 완료 · 영수증 발급
+                    </span>
+                    <h2 class="text-lg font-extrabold text-slate-900">나이 인증이 접수되었습니다</h2>
+                    <p class="text-xs text-slate-500 mt-1">
+                        원본 사진은 기기에서 즉시 파기되었고 가려진 이미지만 전달되었습니다.
+                    </p>
+                </div>
+
+                <div class="bg-slate-50 rounded-2xl p-4 border border-slate-200 text-left space-y-2.5 text-xs">
+                    <div class="flex items-center justify-between pb-2.5 border-b border-slate-200">
+                        <span class="text-slate-500 font-semibold">접수 번호</span>
+                        <div class="flex items-center gap-2">
+                            <span id="receipt-code-text" class="font-mono text-sm font-extrabold text-blue-600">AGE-0000</span>
+                            <button type="button" onclick="copyCurrentReceiptCode()" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 active:bg-slate-100 text-[11px] font-bold text-slate-700 min-h-[30px]">
+                                복사
+                            </button>
+                        </div>
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-slate-500 font-semibold">인증자 메모</span>
+                        <span id="receipt-memo-text" class="font-bold text-slate-800">-</span>
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-slate-500 font-semibold">제출 시각</span>
+                        <span id="receipt-time-text" class="font-medium text-slate-700">-</span>
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-slate-500 font-semibold">처리 상태</span>
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-700">검수 대기중</span>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2 pt-1">
+                    <button type="button" onclick="switchView('history')" class="py-3 px-3 rounded-xl bg-slate-900 active:bg-slate-800 text-white text-xs font-bold min-h-[44px]">
+                        내 제출 기록 보기
+                    </button>
+                    <button type="button" onclick="resetEditorToUpload()" class="py-3 px-3 rounded-xl border border-slate-300 active:bg-slate-50 text-slate-700 text-xs font-bold min-h-[44px]">
+                        새 인증 제출
+                    </button>
+                </div>
+            </div>
+
+        </section>
+
+        <!-- ======================================================= -->
+        <!-- 2. 내 제출 기록 뷰                                     -->
+        <!-- ======================================================= -->
+        <section id="view-history" class="hidden space-y-4">
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
+                <div>
+                    <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-100 text-slate-700 mb-1">
+                        SUBMISSION LOG
+                    </span>
+                    <h1 class="text-base font-extrabold text-slate-900">내 제출 기록 및 처리 상태</h1>
+                    <p class="text-xs text-slate-500 mt-0.5">
+                        제출한 인증 내역과 관리자 승인·이미지 파기 여부를 실시간으로 확인합니다.
+                    </p>
+                </div>
+
+                <!-- 접수 코드 조회 -->
+                <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
+                    <input type="text" id="lookup-code-input" placeholder="접수 코드 조회 (예: AGE-1234)" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs uppercase focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[42px]">
+                    <button type="button" onclick="lookupReceiptCode()" class="px-3.5 py-2 rounded-xl bg-slate-900 active:bg-slate-800 text-white text-xs font-bold shrink-0 min-h-[42px]">
+                        조회
+                    </button>
+                </div>
+            </div>
+
+            <div id="history-list" class="space-y-3"></div>
+
+            <div id="history-empty" class="bg-white rounded-2xl p-9 border border-slate-200 text-center space-y-2.5">
+                <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                    <i data-lucide="file-question" class="w-6 h-6"></i>
+                </div>
+                <p class="text-sm font-bold text-slate-800">아직 제출한 기록이 없습니다</p>
+                <p class="text-xs text-slate-500">나이 인증을 제출하면 이곳에 접수 코드와 상태가 남습니다.</p>
+                <button type="button" onclick="switchView('submit')" class="mt-2 inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold min-h-[42px]">
+                    나이 인증 제출하기
+                </button>
+            </div>
+        </section>
+
+        <!-- ======================================================= -->
+        <!-- 3. 공유 멀티 관리자 모드 (?admin=1 또는 하단 잠금 아이콘) -->
+        <!-- ======================================================= -->
+        <section id="view-admin" class="hidden space-y-4">
+            <div class="bg-white rounded-2xl p-4 border border-indigo-200 shadow-sm space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-indigo-100 text-indigo-700">
+                        <i data-lucide="radio" class="w-3 h-3 animate-pulse"></i>
+                        멀티 관리자 실시간 검수
+                    </span>
+                    <button type="button" onclick="lockAdminMode()" class="px-2.5 py-1.5 rounded-lg border border-slate-200 active:bg-slate-100 text-[11px] font-bold text-slate-600 flex items-center gap-1 min-h-[34px]">
+                        <i data-lucide="lock" class="w-3 h-3"></i>
+                        잠금
+                    </button>
+                </div>
+
+                <div>
+                    <h1 class="text-base font-extrabold text-slate-900">비식별 출생년도 검수 목록</h1>
+                    <p class="text-xs text-slate-500 mt-0.5">
+                        생년월일 6자리를 확인한 뒤 <strong>승인 및 즉시 파기</strong>를 누르면 사진이 영구 삭제됩니다.
+                    </p>
+                </div>
+
+                <!-- 링크 복사 버튼들 -->
+                <div class="grid grid-cols-2 gap-2 pt-1">
+                    <button type="button" onclick="copyApplicantLink()" class="py-2.5 px-3 rounded-xl bg-blue-600 active:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 min-h-[42px]">
+                        <i data-lucide="link" class="w-3.5 h-3.5"></i>
+                        인증자용 링크 복사
+                    </button>
+                    <button type="button" onclick="copyAdminLink()" class="py-2.5 px-3 rounded-xl bg-indigo-50 active:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold flex items-center justify-center gap-1.5 min-h-[42px]">
+                        <i data-lucide="key-round" class="w-3.5 h-3.5"></i>
+                        관리자 초대 링크 복사
+                    </button>
+                </div>
+
+                <!-- 공통 PIN 변경 바 -->
+                <div class="pt-3 border-t border-slate-100 flex items-center gap-2">
+                    <input type="password" id="new-pin-input" maxlength="12" placeholder="공통 PIN 변경 (기본 1234)" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 min-h-[40px]">
+                    <button type="button" onclick="changeSharedPin()" class="px-3.5 py-2 rounded-xl bg-slate-800 active:bg-slate-900 text-white text-xs font-bold shrink-0 min-h-[40px]">
+                        PIN 저장
+                    </button>
+                </div>
+            </div>
+
+            <!-- 상태 필터 -->
+            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                <button type="button" id="filter-btn-all" onclick="setAdminFilter('all')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white shrink-0 min-h-[36px]">전체</button>
+                <button type="button" id="filter-btn-pending" onclick="setAdminFilter('pending')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-white text-slate-600 border border-slate-200 shrink-0 min-h-[36px]">검수 대기중</button>
+                <button type="button" id="filter-btn-approved" onclick="setAdminFilter('approved')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-white text-slate-600 border border-slate-200 shrink-0 min-h-[36px]">승인(파기됨)</button>
+                <button type="button" id="filter-btn-rejected" onclick="setAdminFilter('rejected')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-white text-slate-600 border border-slate-200 shrink-0 min-h-[36px]">반려됨</button>
+            </div>
+
+            <!-- 관리자 검수 카드 리스트 -->
+            <div id="admin-list" class="space-y-3.5"></div>
+
+            <div id="admin-empty" class="bg-white rounded-2xl p-9 border border-slate-200 text-center space-y-2">
+                <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                    <i data-lucide="inbox" class="w-6 h-6"></i>
+                </div>
+                <p class="text-sm font-bold text-slate-800">표시할 접수 내역이 없습니다</p>
+                <p class="text-xs text-slate-500">인증자용 링크를 공유하면 제출 즉시 실시간으로 표시됩니다.</p>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- 엄지손가락 접근성을 위한 하단 고정 액션 바 (편집기 활성 시 노출) -->
+    <div id="sticky-action-bar" class="hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-4px_16px_rgba(15,23,42,0.08)]">
+        <div class="max-w-md mx-auto px-3.5 py-2.5 flex items-center gap-2">
+            <button type="button" id="sticky-auto-mask-btn" onclick="runAutoMaskOCR()" class="flex-1 py-3 px-3 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 active:from-indigo-700 active:to-blue-700 text-white text-xs font-extrabold shadow-sm flex items-center justify-center gap-1.5 min-h-[46px]">
+                <i data-lucide="wand-2" class="w-4 h-4 shrink-0"></i>
+                <span>AI 자동 가리기</span>
+            </button>
+            <button type="button" id="sticky-submit-btn" onclick="submitMaskedPhoto()" class="flex-1 py-3 px-3 rounded-xl bg-emerald-600 active:bg-emerald-700 text-white text-xs font-extrabold shadow-sm flex items-center justify-center gap-1.5 min-h-[46px]">
+                <i data-lucide="send" class="w-4 h-4 shrink-0"></i>
+                <span>제출 및 파기대기</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- 하단 푸터 (숨겨진 관리자 잠금 아이콘 포함) -->
+    <footer class="bg-white border-t border-slate-200 py-4 mt-auto">
+        <div class="max-w-md mx-auto px-3.5 flex items-center justify-between text-[11px] text-slate-500">
+            <span>SafeAge 비식별 출생년도 인증</span>
+            <button type="button" onclick="openPinModal()" aria-label="관리자 모드 열기" title="관리자 전용" class="p-2 rounded-lg text-slate-300 active:text-slate-600 min-h-[34px] min-w-[34px] flex items-center justify-center">
+                <i data-lucide="lock" class="w-3.5 h-3.5"></i>
+            </button>
+        </div>
+    </footer>
+
+    <!-- 토스트 알림 영역 -->
+    <div id="toast-box" class="fixed top-16 inset-x-0 z-50 flex flex-col items-center gap-2 px-4 pointer-events-none"></div>
+
+    <!-- PIN 인증 모달 -->
+    <div id="pin-modal" class="hidden fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="closePinModal()">
+        <div class="bg-white rounded-2xl max-w-xs w-full p-5 shadow-2xl space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <div class="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center">
+                        <i data-lucide="shield-alert" class="w-4 h-4"></i>
+                    </div>
+                    <h2 class="text-sm font-extrabold text-slate-900">관리자 PIN 인증</h2>
+                </div>
+                <button type="button" onclick="closePinModal()" class="p-1.5 rounded-lg text-slate-400 active:bg-slate-100">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <p class="text-xs text-slate-600 leading-relaxed">
+                관리자 전용 화면에 접속하려면 공통 PIN을 입력하세요.<br>
+                <span class="text-indigo-600 font-bold">(기본 PIN: 1234)</span>
+            </p>
+            <form onsubmit="handlePinSubmit(event)" class="space-y-3">
+                <input type="password" id="pin-input" inputmode="numeric" placeholder="PIN 입력" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-center text-base font-extrabold tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500 min-h-[46px]">
+                <button type="submit" class="w-full py-3 rounded-xl bg-indigo-600 active:bg-indigo-700 text-white text-xs font-extrabold min-h-[44px]">
+                    관리자 대시보드 열기
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- 반려 사유 모달 -->
+    <div id="reject-modal" class="hidden fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="closeRejectModal()">
+        <div class="bg-white rounded-2xl max-w-xs w-full p-5 shadow-2xl space-y-3.5" onclick="event.stopPropagation()">
+            <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                <i data-lucide="alert-circle" class="w-4 h-4 text-amber-500"></i>
+                반려 및 이미지 즉시 파기
+            </h2>
+            <p class="text-xs text-slate-600">반려 시에도 이미지는 즉시 파기됩니다.</p>
+            <input type="hidden" id="reject-receipt-id">
+            <select id="reject-preset" onchange="syncRejectReason()" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-slate-50 min-h-[40px]">
+                <option value="생년월일 6자리 숫자가 가려져 식별할 수 없습니다.">생년월일 6자리 식별 불가</option>
+                <option value="개인정보(이름·사진·뒷자리·주소)가 일부 노출되었습니다.">개인정보 일부 노출됨</option>
+                <option value="사진이 흐려 생년월일 6자리를 확인할 수 없습니다.">사진 흐림으로 확인 불가</option>
+            </select>
+            <input type="text" id="reject-reason-text" value="생년월일 6자리 숫자가 가려져 식별할 수 없습니다." class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500 min-h-[42px]">
+            <div class="grid grid-cols-2 gap-2 pt-1">
+                <button type="button" onclick="closeRejectModal()" class="py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 min-h-[42px]">취소</button>
+                <button type="button" onclick="confirmReject()" class="py-2.5 rounded-xl bg-amber-600 active:bg-amber-700 text-white text-xs font-extrabold min-h-[42px]">반려 및 파기</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 이미지 확대 보기 모달 -->
+    <div id="zoom-modal" class="hidden fixed inset-0 z-50 bg-slate-950/90 flex flex-col justify-between p-4" onclick="closeZoomModal()">
+        <div class="flex items-center justify-between text-white pb-2">
+            <span class="text-xs font-bold">생년월일 6자리(YYMMDD) 확대 확인</span>
+            <button type="button" onclick="closeZoomModal()" class="p-2 rounded-xl bg-white/10 text-white min-h-[38px] min-w-[38px] flex items-center justify-center">
+                <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+        </div>
+        <div class="flex-1 flex items-center justify-center overflow-auto" onclick="event.stopPropagation()">
+            <img id="zoom-modal-img" src="" alt="확대된 비식별 인증 이미지" class="max-w-full max-h-[75vh] rounded-xl object-contain">
+        </div>
+        <div class="pt-2 text-center">
+            <button type="button" onclick="closeZoomModal()" class="px-6 py-2.5 rounded-xl bg-white text-slate-900 text-xs font-extrabold min-h-[42px]">닫기</button>
+        </div>
+    </div>
+
+    <script>
+        // ======================================================
+        // 상태 및 실시간 동기화 저장소 설정
+        // ======================================================
+        const STORAGE_SUBMISSIONS_KEY = 'safeage_mobile_submissions_v1';
+        const STORAGE_PIN_KEY = 'safeage_mobile_admin_pin_v1';
+        const STORAGE_MY_CODES_KEY = 'safeage_mobile_my_codes_v1';
+        const SESSION_ADMIN_KEY = 'safeage_mobile_admin_unlocked_v1';
+        const CHANNEL_NAME = 'safeage_realtime_channel_v1';
+
+        // 선택적 외부 실시간 동기화 엔드포인트(REST/Firebase RTDB 프록시) 설정 시 자동 연동
+        const OPTIONAL_SYNC_ENDPOINT = window.__SAFEAGE_SYNC_URL__ || '';
+
+        let submissions = [];
+        let myReceiptCodes = [];
+        let sharedPin = '1234';
+        let isAdminUnlocked = false;
+        let adminFilter = 'all';
+        let currentView = 'submit';
+        let lastCreatedReceiptId = '';
+
+        // 캔버스 마스킹 상태
+        let maskStyle = 'black';
+        let sourceImage = null;
+        let manualMasks = [];
+        let autoCutoutRect = null;
+        let isDrawing = false;
+        let drawStartX = 0;
+        let drawStartY = 0;
+        let activeDragRect = null;
+        let isScanningOCR = false;
+
+        const canvas = document.getElementById('mask-canvas');
+        const ctx = canvas.getContext('2d');
+        const broadcastChannel = ('BroadcastChannel' in window) ? new BroadcastChannel(CHANNEL_NAME) : null;
+
+        // ======================================================
+        // 초기화 및 실시간 동기화
+        // ======================================================
+        function initSafeAge() {
+            lucide.createIcons();
+            loadPersistedState();
+            setupCanvasTouchAndPointer();
+            updateBadges();
+
+            if (broadcastChannel) {
+                broadcastChannel.onmessage = (event) => {
+                    if (!event.data || !event.data.type) return;
+                    if (event.data.type === 'SYNC_SUBMISSIONS') {
+                        submissions = Array.isArray(event.data.payload) ? event.data.payload : [];
+                        saveSubmissionsLocalOnly();
+                        refreshActiveViews();
+                    } else if (event.data.type === 'SYNC_PIN' && event.data.pin) {
+                        sharedPin = String(event.data.pin);
+                        localStorage.setItem(STORAGE_PIN_KEY, sharedPin);
+                    }
+                };
+            }
+
+            // 다른 탭/창에서 localStorage 변경 시 실시간 반영
+            window.addEventListener('storage', (e) => {
+                if (e.key === STORAGE_SUBMISSIONS_KEY && e.newValue) {
+                    try {
+                        submissions = JSON.parse(e.newValue) || [];
+                        refreshActiveViews();
+                    } catch (_) {}
+                } else if (e.key === STORAGE_PIN_KEY && e.newValue) {
+                    sharedPin = e.newValue;
+                }
+            });
+
+            // 선택적 외부 동기화 URL이 있으면 주기적 폴링으로 크로스 디바이스 동기화 보완
+            if (OPTIONAL_SYNC_ENDPOINT) {
+                pullRemoteSubmissions();
+                setInterval(pullRemoteSubmissions, 4000);
+            }
+
+            // URL ?admin=1 또는 세션 확인
+            const params = new URLSearchParams(window.location.search);
+            const wantsAdmin = params.get('admin') === '1' || window.location.hash === '#admin';
+
+            if (sessionStorage.getItem(SESSION_ADMIN_KEY) === 'true') {
+                unlockAdminSession(false);
+                if (wantsAdmin) switchView('admin');
+            } else if (wantsAdmin) {
+                openPinModal();
+            }
+
+            refreshStickyActionBar();
+        }
+
+        function loadPersistedState() {
+            try {
+                const rawSubs = localStorage.getItem(STORAGE_SUBMISSIONS_KEY);
+                submissions = rawSubs ? JSON.parse(rawSubs) : [];
+            } catch (_) {
+                submissions = [];
+            }
+
+            try {
+                const rawCodes = localStorage.getItem(STORAGE_MY_CODES_KEY);
+                myReceiptCodes = rawCodes ? JSON.parse(rawCodes) : [];
+            } catch (_) {
+                myReceiptCodes = [];
+            }
+
+            const savedPin = localStorage.getItem(STORAGE_PIN_KEY);
+            if (savedPin) {
+                sharedPin = savedPin;
+            }
+        }
+
+        function saveSubmissionsLocalOnly() {
+            try {
+                localStorage.setItem(STORAGE_SUBMISSIONS_KEY, JSON.stringify(submissions));
+            } catch (err) {
+                console.error('Storage save error:', err);
+            }
+        }
+
+        function persistAndBroadcastSubmissions() {
+            saveSubmissionsLocalOnly();
+            if (broadcastChannel) {
+                broadcastChannel.postMessage({ type: 'SYNC_SUBMISSIONS', payload: submissions });
+            }
+            if (OPTIONAL_SYNC_ENDPOINT) {
+                pushRemoteSubmissions();
+            }
+            refreshActiveViews();
+        }
+
+        async function pushRemoteSubmissions() {
+            if (!OPTIONAL_SYNC_ENDPOINT) return;
+            try {
+                await fetch(OPTIONAL_SYNC_ENDPOINT, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ submissions, updatedAt: Date.now() })
+                });
+            } catch (_) {}
+        }
+
+        async function pullRemoteSubmissions() {
+            if (!OPTIONAL_SYNC_ENDPOINT) return;
+            try {
+                const res = await fetch(OPTIONAL_SYNC_ENDPOINT, { cache: 'no-store' });
+                if (!res.ok) return;
+                const data = await res.json();
+                if (Array.isArray(data.submissions)) {
+                    submissions = data.submissions;
+                    saveSubmissionsLocalOnly();
+                    refreshActiveViews();
+                }
+            } catch (_) {}
+        }
+
+        function refreshActiveViews() {
+            updateBadges();
+            if (currentView === 'history') renderHistoryView();
+            if (currentView === 'admin' && isAdminUnlocked) renderAdminView();
+        }
+
+        // ======================================================
+        // 뷰 전환 (기본: '나이 인증 제출' / '내 제출 기록')
+        // ======================================================
+        function switchView(viewName) {
+            if (viewName === 'admin' && !isAdminUnlocked) {
+                openPinModal();
+                return;
+            }
+            currentView = viewName;
+
+            ['submit', 'history', 'admin'].forEach(v => {
+                const section = document.getElementById(`view-${v}`);
+                const tab = document.getElementById(`tab-${v}`);
+                if (!section || !tab) return;
+
+                if (v === viewName) {
+                    section.classList.remove('hidden');
+                    tab.className = 'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all bg-white text-blue-600 shadow-sm flex items-center gap-1 min-h-[34px] relative';
+                } else {
+                    section.classList.add('hidden');
+                    tab.className = 'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-600 hover:text-slate-900 flex items-center gap-1 min-h-[34px] relative';
+                }
+            });
+
+            if (viewName === 'history') renderHistoryView();
+            if (viewName === 'admin') renderAdminView();
+            refreshStickyActionBar();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function refreshStickyActionBar() {
+            const bar = document.getElementById('sticky-action-bar');
+            const editorVisible = !document.getElementById('editor-box').classList.contains('hidden');
+            if (currentView === 'submit' && sourceImage && editorVisible) {
+                bar.classList.remove('hidden');
+            } else {
+                bar.classList.add('hidden');
+            }
+        }
+
+        // ======================================================
+        // 사진 업로드 / 샘플 카드 / 캔버스 마스킹
+        // ======================================================
+        function handlePhotoChange(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file) return;
+            if (!file.type.startsWith('image/')) {
+                showToast('이미지 파일만 선택해주세요.', 'error');
+                return;
+            }
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => openEditorWithImage(img, true);
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function loadSampleCard() {
+            const sampleCanvas = document.createElement('canvas');
+            sampleCanvas.width = 760;
+            sampleCanvas.height = 480;
+            const sCtx = sampleCanvas.getContext('2d');
+
+            sCtx.fillStyle = '#eff6ff';
+            sCtx.fillRect(0, 0, 760, 480);
+
+            sCtx.strokeStyle = '#93c5fd';
+            sCtx.lineWidth = 4;
+            sCtx.strokeRect(12, 12, 736, 456);
+
+            sCtx.fillStyle = '#0f172a';
+            sCtx.font = 'bold 30px "Noto Sans KR", sans-serif';
+            sCtx.fillText('학생증 / 신분증 (모바일 샘플)', 36, 66);
+
+            // 얼굴 사진 영역
+            sCtx.fillStyle = '#cbd5e1';
+            sCtx.fillRect(500, 100, 200, 250);
+            sCtx.fillStyle = '#64748b';
+            sCtx.beginPath();
+            sCtx.arc(600, 185, 42, 0, Math.PI * 2);
+            sCtx.fill();
+            sCtx.beginPath();
+            sCtx.arc(600, 315, 70, Math.PI, 0);
+            sCtx.fill();
+
+            sCtx.fillStyle = '#1e293b';
+            sCtx.font = 'bold 24px "Noto Sans KR", sans-serif';
+            sCtx.fillText('성명: 박서준', 36, 135);
+            sCtx.fillText('생년월일: 070623', 36, 190);
+            sCtx.fillText('주민번호: 070623 - 3456789', 36, 245);
+            sCtx.fillText('학번: 202509123', 36, 300);
+            sCtx.fillText('주소: 서울특별시 마포구 월드컵북로 45', 36, 355);
+            sCtx.fillText('발급일: 2025.03.02', 36, 410);
+
+            const img = new Image();
+            img.onload = () => {
+                openEditorWithImage(img, true);
+                showToast('샘플 카드를 불러왔습니다. AI 자동 가리기를 실행합니다.', 'info');
+            };
+            img.src = sampleCanvas.toDataURL('image/jpeg', 0.85);
+        }
+
+        function openEditorWithImage(img, shouldRunOCR = true) {
+            sourceImage = img;
+            manualMasks = [];
+            autoCutoutRect = null;
+            activeDragRect = null;
+
+            const maxW = 860;
+            let w = img.width;
+            let h = img.height;
+            if (w > maxW) {
+                h = Math.round((h * maxW) / w);
+                w = maxW;
+            }
+            canvas.width = w;
+            canvas.height = h;
+
+            document.getElementById('upload-box').classList.add('hidden');
+            document.getElementById('receipt-box').classList.add('hidden');
+            document.getElementById('editor-box').classList.remove('hidden');
+
+            updateMaskButtons();
+            redrawCanvas();
+            refreshStickyActionBar();
+
+            if (shouldRunOCR) {
+                runAutoMaskOCR();
+            }
+        }
+
+        function resetEditorToUpload() {
+            sourceImage = null;
+            manualMasks = [];
+            autoCutoutRect = null;
+            activeDragRect = null;
+            document.getElementById('photo-input').value = '';
+            document.getElementById('applicant-memo').value = '';
+            document.getElementById('editor-box').classList.add('hidden');
+            document.getElementById('receipt-box').classList.add('hidden');
+            document.getElementById('upload-box').classList.remove('hidden');
+            refreshStickyActionBar();
+        }
+
+        function setMaskStyle(style) {
+            maskStyle = style;
+            const blackBtn = document.getElementById('style-black-btn');
+            const mosaicBtn = document.getElementById('style-mosaic-btn');
+            if (style === 'black') {
+                blackBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-white flex items-center gap-1 min-h-[36px]';
+                mosaicBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 flex items-center gap-1 min-h-[36px]';
+            } else {
+                mosaicBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 text-white flex items-center gap-1 min-h-[36px]';
+                blackBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 flex items-center gap-1 min-h-[36px]';
+            }
+            redrawCanvas();
+        }
+
+        // 모바일 터치 & 마우스 드래그 이벤트 (페이지 스크롤/줌 방지)
+        function setupCanvasTouchAndPointer() {
+            function getPoint(e) {
+                const rect = canvas.getBoundingClientRect();
+                const touch = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]);
+                const clientX = touch ? touch.clientX : e.clientX;
+                const clientY = touch ? touch.clientY : e.clientY;
+                return {
+                    x: ((clientX - rect.left) / rect.width) * canvas.width,
+                    y: ((clientY - rect.top) / rect.height) * canvas.height
+                };
+            }
+
+            function beginDrag(e) {
+                if (!sourceImage || isScanningOCR) return;
+                if (e.cancelable) e.preventDefault();
+                isDrawing = true;
+                const pt = getPoint(e);
+                drawStartX = pt.x;
+                drawStartY = pt.y;
+                activeDragRect = { x: pt.x, y: pt.y, w: 0, h: 0, style: maskStyle };
+            }
+
+            function stepDrag(e) {
+                if (!isDrawing || !sourceImage) return;
+                if (e.cancelable) e.preventDefault();
+                const pt = getPoint(e);
+                activeDragRect = {
+                    x: Math.min(drawStartX, pt.x),
+                    y: Math.min(drawStartY, pt.y),
+                    w: Math.abs(pt.x - drawStartX),
+                    h: Math.abs(pt.y - drawStartY),
+                    style: maskStyle
+                };
+                redrawCanvas();
+            }
+
+            function finishDrag(e) {
+                if (!isDrawing) return;
+                if (e && e.cancelable) e.preventDefault();
+                isDrawing = false;
+                if (activeDragRect && activeDragRect.w > 6 && activeDragRect.h > 6) {
+                    manualMasks.push({ ...activeDragRect });
+                    updateMaskButtons();
+                }
+                activeDragRect = null;
+                redrawCanvas();
+            }
+
+            canvas.addEventListener('touchstart', beginDrag, { passive: false });
+            canvas.addEventListener('touchmove', stepDrag, { passive: false });
+            canvas.addEventListener('touchend', finishDrag, { passive: false });
+            canvas.addEventListener('touchcancel', finishDrag, { passive: false });
+
+            canvas.addEventListener('mousedown', beginDrag);
+            window.addEventListener('mousemove', stepDrag);
+            window.addEventListener('mouseup', finishDrag);
+        }
+
+        function undoMask() {
+            if (manualMasks.length > 0) {
+                manualMasks.pop();
+                updateMaskButtons();
+                redrawCanvas();
+            } else if (autoCutoutRect) {
+                autoCutoutRect = null;
+                updateMaskButtons();
+                redrawCanvas();
+                showToast('자동 마스킹을 해제했습니다.', 'info');
+            }
+        }
+
+        function clearAllMasks() {
+            manualMasks = [];
+            autoCutoutRect = null;
+            updateMaskButtons();
+            redrawCanvas();
+            showToast('가리기 영역을 모두 지웠습니다.', 'info');
+        }
+
+        function updateMaskButtons() {
+            const hasAny = manualMasks.length > 0 || autoCutoutRect !== null;
+            document.getElementById('btn-undo').disabled = !hasAny;
+            document.getElementById('btn-clear').disabled = !hasAny;
+        }
+
+        function redrawCanvas(forExport = false) {
+            if (!sourceImage) return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(sourceImage, 0, 0, canvas.width, canvas.height);
+
+            if (autoCutoutRect) {
+                drawInverseCutoutMask(autoCutoutRect, forExport);
+            }
+            manualMasks.forEach(m => drawSingleMaskBlock(m, false));
+            if (!forExport && activeDragRect) {
+                drawSingleMaskBlock(activeDragRect, true);
+            }
+        }
+
+        function drawInverseCutoutMask(cutout, forExport = false) {
+            const cx = Math.max(0, Math.floor(cutout.x));
+            const cy = Math.max(0, Math.floor(cutout.y));
+            const cw = Math.min(canvas.width - cx, Math.floor(cutout.w));
+            const ch = Math.min(canvas.height - cy, Math.floor(cutout.h));
+
+            const parts = [
+                { x: 0, y: 0, w: canvas.width, h: cy, style: maskStyle },
+                { x: 0, y: cy + ch, w: canvas.width, h: canvas.height - (cy + ch), style: maskStyle },
+                { x: 0, y: cy, w: cx, h: ch, style: maskStyle },
+                { x: cx + cw, y: cy, w: canvas.width - (cx + cw), h: ch, style: maskStyle }
+            ];
+            parts.forEach(p => {
+                if (p.w > 0 && p.h > 0) drawSingleMaskBlock(p, false);
+            });
+
+            if (!forExport) {
+                ctx.save();
+                ctx.strokeStyle = '#10b981';
+                ctx.lineWidth = 2.5;
+                ctx.setLineDash([6, 4]);
+                ctx.strokeRect(cx, cy, cw, ch);
+                ctx.restore();
+            }
+        }
+
+        function drawSingleMaskBlock(mask, isPreview = false) {
+            const x = Math.max(0, Math.floor(mask.x));
+            const y = Math.max(0, Math.floor(mask.y));
+            const w = Math.min(canvas.width - x, Math.floor(mask.w));
+            const h = Math.min(canvas.height - y, Math.floor(mask.h));
+            if (w <= 0 || h <= 0) return;
+
+            if (mask.style === 'black') {
+                ctx.fillStyle = '#09090b';
+                ctx.fillRect(x, y, w, h);
+            } else {
+                const block = Math.max(11, Math.floor(Math.min(canvas.width, canvas.height) / 36));
+                const imgData = ctx.getImageData(x, y, w, h);
+                const pxData = imgData.data;
+                for (let py = 0; py < h; py += block) {
+                    for (let px = 0; px < w; px += block) {
+                        const sx = Math.min(w - 1, px + Math.floor(block / 2));
+                        const sy = Math.min(h - 1, py + Math.floor(block / 2));
+                        const idx = (sy * w + sx) * 4;
+                        ctx.fillStyle = `rgb(${pxData[idx]}, ${pxData[idx + 1]}, ${pxData[idx + 2]})`;
+                        ctx.fillRect(x + px, y + py, Math.min(block, w - px), Math.min(block, h - py));
+                    }
+                }
+            }
+
+            if (isPreview) {
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([5, 4]);
+                ctx.strokeRect(x, y, w, h);
+                ctx.setLineDash([]);
+            }
+        }
+
+        // ======================================================
+        // AI 자동 마스킹 (유효한 생년월일 6자리 YYMMDD만 노출)
+        // ======================================================
+        async function runAutoMaskOCR() {
+            if (!sourceImage || isScanningOCR) return;
+            if (typeof Tesseract === 'undefined') {
+                showToast('AI 인식 엔진을 불러오는 중입니다. 잠시 후 다시 눌러주세요.', 'warning');
+                return;
+            }
+
+            isScanningOCR = true;
+            const overlay = document.getElementById('ocr-overlay');
+            const statusLabel = document.getElementById('ocr-status-label');
+            const progressFill = document.getElementById('ocr-progress-fill');
+            const stickyBtn = document.getElementById('sticky-auto-mask-btn');
+
+            overlay.classList.remove('hidden');
+            stickyBtn.disabled = true;
+            progressFill.style.width = '20%';
+            statusLabel.textContent = '생년월일 6자리(YYMMDD) 찾는 중...';
+
+            try {
+                const scanCanvas = document.createElement('canvas');
+                scanCanvas.width = canvas.width;
+                scanCanvas.height = canvas.height;
+                scanCanvas.getContext('2d').drawImage(sourceImage, 0, 0, scanCanvas.width, scanCanvas.height);
+
+                const res = await Tesseract.recognize(scanCanvas, 'kor+eng', {
+                    logger: (m) => {
+                        if (m.status === 'recognizing text') {
+                            const pct = Math.min(95, Math.max(25, Math.round(m.progress * 100)));
+                            progressFill.style.width = `${pct}%`;
+                            statusLabel.textContent = `생년월일 6자리 위치 스캔 중... (${pct}%)`;
+                        }
+                    }
+                });
+
+                progressFill.style.width = '100%';
+                const words = (res && res.data && res.data.words) ? res.data.words : [];
+                const found = findValidSixDigitBirthDateBox(words);
+
+                if (found) {
+                    const padX = Math.max(4, Math.round(found.h * 0.15));
+                    const padY = Math.max(4, Math.round(found.h * 0.18));
+                    const cx = Math.max(0, Math.floor(found.x - padX));
+                    const cy = Math.max(0, Math.floor(found.y - padY));
+                    const cw = Math.min(canvas.width - cx, Math.ceil(found.w + padX * 2));
+                    const ch = Math.min(canvas.height - cy, Math.ceil(found.h + padY * 2));
+
+                    autoCutoutRect = { x: cx, y: cy, w: cw, h: ch };
+                    manualMasks = [];
+                    updateMaskButtons();
+                    redrawCanvas();
+                    showToast('생년월일 6자리만 남기고 나머지를 가렸습니다!', 'success');
+                } else {
+                    showToast('6자리 생년월일을 찾지 못했습니다. 손가락으로 직접 가려주세요.', 'warning');
+                }
+            } catch (err) {
+                console.error('OCR scan error:', err);
+                showToast('자동 인식에 실패했습니다. 직접 드래그해 가려주세요.', 'error');
+            } finally {
+                isScanningOCR = false;
+                stickyBtn.disabled = false;
+                overlay.classList.add('hidden');
+            }
+        }
+
+        function findValidSixDigitBirthDateBox(words) {
+            if (!Array.isArray(words) || words.length === 0) return null;
+            // YY(00-99) + MM(01-12) + DD(01-31)
+            const yymmddPattern = /(?:^|[^\d])(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?=$|[^\d])/;
+            let best = null;
+
+            for (let i = 0; i < words.length; i++) {
+                const raw = (words[i].text || '').trim();
+                const cleaned = raw.replace(/\s+/g, '');
+                const bbox = words[i].bbox;
+                if (!bbox) continue;
+
+                const bw = bbox.x1 - bbox.x0;
+                const bh = bbox.y1 - bbox.y0;
+                if (bw <= 0 || bh <= 0) continue;
+
+                const prev = i > 0 ? (words[i - 1].text || '').trim() : '';
+                const next = i < words.length - 1 ? (words[i + 1].text || '').trim() : '';
+                const ctxText = `${prev} ${raw} ${next}`;
+
+                if (/(발급|유효|만료|학번)/.test(ctxText)) continue;
+
+                const match = cleaned.match(yymmddPattern);
+                if (match) {
+                    const sixDigits = match[1];
+                    const idx = cleaned.indexOf(sixDigits);
+                    const beforeChar = idx > 0 ? cleaned[idx - 1] : '';
+                    const afterChar = idx + 6 < cleaned.length ? cleaned[idx + 6] : '';
+                    if (/\d/.test(beforeChar) || /\d/.test(afterChar)) continue;
+
+                    const len = Math.max(6, cleaned.length);
+                    const exactX = bbox.x0 + bw * (idx / len);
+                    const exactW = Math.max(bw * (6 / len), bh * 2.2);
+                    const score = (afterChar === '-' || next.startsWith('-') ? 15 : 0) +
+                                  (/(출생|생년|생일|주민)/.test(ctxText) ? 10 : 0) + 10;
+
+                    if (!best || score > best.score) {
+                        best = { x: exactX, y: bbox.y0, w: exactW, h: bh, score };
+                    }
+                }
+            }
+            return best;
+        }
+
+        // ======================================================
+        // 제출 및 접수 코드 영수증 발급
+        // ======================================================
+        function submitMaskedPhoto() {
+            if (!sourceImage) return;
+            if (manualMasks.length === 0 && !autoCutoutRect) {
+                showToast('생년월일 6자리 외 영역을 먼저 가려주세요!', 'warning');
+                return;
+            }
+
+            redrawCanvas(true);
+            const maskedDataUrl = canvas.toDataURL('image/jpeg', 0.78);
+            const memo = (document.getElementById('applicant-memo').value || '').trim() || '익명 인증자';
+            const receiptId = 'AGE-' + Math.floor(1000 + Math.random() * 9000);
+            const submittedAt = new Date().toLocaleString('ko-KR');
+
+            const record = {
+                id: receiptId,
+                memo: memo,
+                imageData: maskedDataUrl,
+                status: 'pending', // 'pending' | 'approved' | 'rejected'
+                submittedAt: submittedAt,
+                reviewedAt: null,
+                rejectReason: null
+            };
+
+            submissions.unshift(record);
+            persistAndBroadcastSubmissions();
+
+            if (!myReceiptCodes.includes(receiptId)) {
+                myReceiptCodes.unshift(receiptId);
+                localStorage.setItem(STORAGE_MY_CODES_KEY, JSON.stringify(myReceiptCodes));
+            }
+            lastCreatedReceiptId = receiptId;
+            updateBadges();
+
+            // 원본 이미지 및 캔버스 메모리 즉시 파기
+            sourceImage = null;
+            manualMasks = [];
+            autoCutoutRect = null;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            document.getElementById('receipt-code-text').textContent = receiptId;
+            document.getElementById('receipt-memo-text').textContent = memo;
+            document.getElementById('receipt-time-text').textContent = submittedAt;
+
+            document.getElementById('editor-box').classList.add('hidden');
+            document.getElementById('receipt-box').classList.remove('hidden');
+            refreshStickyActionBar();
+            showToast(`접수 코드 [${receiptId}]가 발급되었습니다.`, 'success');
+        }
+
+        function copyCurrentReceiptCode() {
+            if (!lastCreatedReceiptId) return;
+            copyText(lastCreatedReceiptId, `접수 코드 [${lastCreatedReceiptId}] 복사 완료!`);
+        }
+
+        // ======================================================
+        // 내 제출 기록 뷰 렌더링 및 조회
+        // ======================================================
+        function lookupReceiptCode() {
+            const input = document.getElementById('lookup-code-input');
+            const code = (input.value || '').trim().toUpperCase();
+            if (!code) {
+                showToast('조회할 접수 코드를 입력하세요.', 'warning');
+                return;
+            }
+            const exists = submissions.some(s => s.id === code);
+            if (!exists) {
+                showToast('해당 접수 코드를 찾을 수 없습니다.', 'error');
+                return;
+            }
+            if (!myReceiptCodes.includes(code)) {
+                myReceiptCodes.unshift(code);
+                localStorage.setItem(STORAGE_MY_CODES_KEY, JSON.stringify(myReceiptCodes));
+                updateBadges();
+            }
+            input.value = '';
+            renderHistoryView();
+            showToast(`[${code}] 기록을 불러왔습니다.`, 'success');
+        }
+
+        function renderHistoryView() {
+            const listEl = document.getElementById('history-list');
+            const emptyEl = document.getElementById('history-empty');
+
+            const myItems = submissions.filter(item => myReceiptCodes.includes(item.id));
+            listEl.innerHTML = '';
+
+            if (myItems.length === 0) {
+                emptyEl.classList.remove('hidden');
+                return;
+            }
+            emptyEl.classList.add('hidden');
+
+            myItems.forEach(item => {
+                let statusCard = '';
+                if (item.status === 'approved') {
+                    statusCard = `
+                        <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1">
+                            <p class="font-extrabold text-emerald-900">승인 및 이미지 즉시 파기됨</p>
+                            <p class="text-emerald-700">출생년도 확인 완료와 함께 제출된 이미지가 즉시 영구 파기되었습니다.</p>
+                            ${item.reviewedAt ? `<p class="text-[11px] text-emerald-600 font-semibold">파기 시각: ${escapeHtml(item.reviewedAt)}</p>` : ''}
+                        </div>
+                    `;
+                } else if (item.status === 'rejected') {
+                    statusCard = `
+                        <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs space-y-1.5">
+                            <p class="font-extrabold text-amber-900">반려됨 (이미지 파기 완료)</p>
+                            <p class="text-amber-800">사유: ${escapeHtml(item.rejectReason || '확인 불가')}</p>
+                            <button type="button" onclick="switchView('submit')" class="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-bold text-[11px]">다시 제출하기</button>
+                        </div>
+                    `;
+                } else {
+                    statusCard = `
+                        <div class="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs space-y-0.5">
+                            <p class="font-extrabold text-blue-900">검수 대기중</p>
+                            <p class="text-blue-700">관리자 확인 즉시 승인되며 이미지는 자동 파기됩니다.</p>
+                        </div>
+                    `;
+                }
+
+                const card = document.createElement('div');
+                card.className = 'bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-2.5';
+                card.innerHTML = `
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-mono text-xs font-extrabold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-lg">${escapeHtml(item.id)}</span>
+                        <span class="text-[11px] text-slate-500">${escapeHtml(item.submittedAt)}</span>
+                    </div>
+                    <p class="text-xs font-bold text-slate-800">메모: ${escapeHtml(item.memo)}</p>
+                    ${statusCard}
+                `;
+                listEl.appendChild(card);
+            });
+        }
+
+        // ======================================================
+        // 공유 멀티 관리자 모드 (?admin=1 또는 하단 잠금 아이콘)
+        // ======================================================
+        function openPinModal() {
+            if (isAdminUnlocked) {
+                switchView('admin');
+                return;
+            }
+            document.getElementById('pin-input').value = '';
+            document.getElementById('pin-modal').classList.remove('hidden');
+            setTimeout(() => document.getElementById('pin-input').focus(), 60);
+        }
+
+        function closePinModal() {
+            document.getElementById('pin-modal').classList.add('hidden');
+        }
+
+        function handlePinSubmit(e) {
+            e.preventDefault();
+            const val = (document.getElementById('pin-input').value || '').trim();
+            if (val === sharedPin) {
+                closePinModal();
+                unlockAdminSession(true);
+                switchView('admin');
+                showToast('관리자 모드가 열렸습니다.', 'success');
+            } else {
+                showToast('PIN 번호가 올바르지 않습니다.', 'error');
+                document.getElementById('pin-input').value = '';
+            }
+        }
+
+        function unlockAdminSession(persistSession = true) {
+            isAdminUnlocked = true;
+            if (persistSession) sessionStorage.setItem(SESSION_ADMIN_KEY, 'true');
+            document.getElementById('tab-admin').classList.remove('hidden');
+            updateBadges();
+        }
+
+        function lockAdminMode() {
+            isAdminUnlocked = false;
+            sessionStorage.removeItem(SESSION_ADMIN_KEY);
+            document.getElementById('tab-admin').classList.add('hidden');
+            switchView('submit');
+            showToast('관리자 모드를 잠갔습니다.', 'info');
+        }
+
+        function changeSharedPin() {
+            const nextPin = (document.getElementById('new-pin-input').value || '').trim();
+            if (nextPin.length < 4) {
+                showToast('PIN은 4자리 이상으로 입력하세요.', 'warning');
+                return;
+            }
+            sharedPin = nextPin;
+            localStorage.setItem(STORAGE_PIN_KEY, sharedPin);
+            if (broadcastChannel) {
+                broadcastChannel.postMessage({ type: 'SYNC_PIN', pin: sharedPin });
+            }
+            document.getElementById('new-pin-input').value = '';
+            showToast('공통 관리자 PIN이 변경되었습니다.', 'success');
+        }
+
+        function setAdminFilter(filter) {
+            adminFilter = filter;
+            ['all', 'pending', 'approved', 'rejected'].forEach(f => {
+                const btn = document.getElementById(`filter-btn-${f}`);
+                if (f === filter) {
+                    btn.className = 'px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white shrink-0 min-h-[36px]';
+                } else {
+                    btn.className = 'px-3 py-1.5 rounded-xl text-xs font-bold bg-white text-slate-600 border border-slate-200 shrink-0 min-h-[36px]';
+                }
+            });
+            renderAdminView();
+        }
+
+        function renderAdminView() {
+            const listEl = document.getElementById('admin-list');
+            const emptyEl = document.getElementById('admin-empty');
+
+            const filtered = submissions.filter(item => adminFilter === 'all' || item.status === adminFilter);
+            listEl.innerHTML = '';
+
+            if (filtered.length === 0) {
+                emptyEl.classList.remove('hidden');
+                return;
+            }
+            emptyEl.classList.add('hidden');
+
+            filtered.forEach(item => {
+                const isPurged = !item.imageData;
+                const badge = getStatusBadgeHtml(item.status);
+
+                const imageSection = isPurged
+                    ? `
+                        <div class="p-4 bg-emerald-50 border-y border-emerald-200 text-center space-y-1">
+                            <p class="text-xs font-extrabold text-emerald-900">
+                                출생년도 확인 완료 - 승인 및 이미지 즉시 파기됨
+                            </p>
+                            <p class="text-[11px] text-emerald-700">
+                                접수번호: <strong>${escapeHtml(item.id)}</strong> · 메모: <strong>${escapeHtml(item.memo)}</strong>
+                            </p>
+                            <p class="text-[11px] text-emerald-600">
+                                처리시각: ${escapeHtml(item.reviewedAt || item.submittedAt)}
+                            </p>
+                        </div>
+                    `
+                    : `
+                        <div onclick="openZoomModal('${item.id}')" class="bg-slate-950 p-2.5 flex items-center justify-center cursor-pointer active:opacity-90">
+                            <img src="${item.imageData}" alt="비식별 인증 이미지" class="w-full max-h-60 object-contain rounded-lg">
+                        </div>
+                    `;
+
+                const actionsHtml = item.status === 'pending'
+                    ? `
+                        <div class="grid grid-cols-2 gap-2 p-3 bg-white">
+                            <button type="button" onclick="approveAndDestroy('${item.id}')" class="py-2.5 px-3 rounded-xl bg-emerald-600 active:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 min-h-[44px]">
+                                <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+                                승인 및 즉시 파기
+                            </button>
+                            <button type="button" onclick="openRejectModal('${item.id}')" class="py-2.5 px-3 rounded-xl bg-amber-50 active:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold flex items-center justify-center gap-1 min-h-[44px]">
+                                <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
+                                반려
+                            </button>
+                        </div>
+                    `
+                    : `
+                        <div class="px-3.5 py-2.5 bg-slate-50 flex items-center justify-between text-[11px] text-slate-600">
+                            <span class="font-bold">${item.status === 'approved' ? '출생년도 확인 완료 - 승인 및 이미지 즉시 파기됨' : '반려 및 이미지 파기 완료'}</span>
+                            <button type="button" onclick="removeRecord('${item.id}')" class="text-rose-600 font-bold px-2 py-1">삭제</button>
+                        </div>
+                    `;
+
+                const card = document.createElement('div');
+                card.className = 'bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden';
+                card.innerHTML = `
+                    <div class="px-3.5 py-2.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="font-mono text-xs font-extrabold text-blue-600 shrink-0">${escapeHtml(item.id)}</span>
+                            <span class="text-xs font-bold text-slate-800 truncate">${escapeHtml(item.memo)}</span>
+                        </div>
+                        ${badge}
+                    </div>
+                    ${imageSection}
+                    <div class="px-3.5 py-1.5 text-[11px] text-slate-500 border-b border-slate-100 flex items-center justify-between">
+                        <span>제출: ${escapeHtml(item.submittedAt)}</span>
+                        <span>${isPurged ? '이미지 파기됨' : '탭해서 확대'}</span>
+                    </div>
+                    ${actionsHtml}
+                `;
+                listEl.appendChild(card);
+            });
+
+            lucide.createIcons({ root: listEl });
+        }
+
+        function getStatusBadgeHtml(status) {
+            if (status === 'approved') {
+                return '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-700 shrink-0">승인·파기됨</span>';
+            }
+            if (status === 'rejected') {
+                return '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-700 shrink-0">반려됨</span>';
+            }
+            return '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-700 shrink-0">검수 대기중</span>';
+        }
+
+        // 승인 즉시 이미지 데이터 영구 파기 및 텍스트 로그 남김
+        function approveAndDestroy(receiptId) {
+            const target = submissions.find(s => s.id === receiptId);
+            if (!target) return;
+            target.status = 'approved';
+            target.imageData = null; // 이미지 데이터 즉시 파기
+            target.reviewedAt = new Date().toLocaleString('ko-KR');
+            persistAndBroadcastSubmissions();
+            showToast('출생년도 확인 완료 - 승인 및 이미지 즉시 파기됨', 'success');
+        }
+
+        function openRejectModal(receiptId) {
+            document.getElementById('reject-receipt-id').value = receiptId;
+            document.getElementById('reject-modal').classList.remove('hidden');
+        }
+
+        function closeRejectModal() {
+            document.getElementById('reject-modal').classList.add('hidden');
+        }
+
+        function syncRejectReason() {
+            document.getElementById('reject-reason-text').value = document.getElementById('reject-preset').value;
+        }
+
+        function confirmReject() {
+            const receiptId = document.getElementById('reject-receipt-id').value;
+            const reason = (document.getElementById('reject-reason-text').value || '').trim() || '생년월일 6자리 식별 불가';
+            const target = submissions.find(s => s.id === receiptId);
+            if (target) {
+                target.status = 'rejected';
+                target.imageData = null; // 반려 시에도 이미지 파기
+                target.rejectReason = reason;
+                target.reviewedAt = new Date().toLocaleString('ko-KR');
+                persistAndBroadcastSubmissions();
+                showToast('반려 처리 및 이미지 파기가 완료되었습니다.', 'warning');
+            }
+            closeRejectModal();
+        }
+
+        function removeRecord(receiptId) {
+            submissions = submissions.filter(s => s.id !== receiptId);
+            persistAndBroadcastSubmissions();
+            showToast('기록이 삭제되었습니다.', 'info');
+        }
+
+        // ======================================================
+        // 링크 복사 및 배지 / 모달 유틸리티
+        // ======================================================
+        function copyApplicantLink() {
+            const url = window.location.origin + window.location.pathname;
+            copyText(url, '인증자용 링크가 복사되었습니다!');
+        }
+
+        function copyAdminLink() {
+            const url = window.location.origin + window.location.pathname + '?admin=1';
+            copyText(url, '관리자 초대 링크(?admin=1)가 복사되었습니다!');
+        }
+
+        function copyText(text, msg) {
+            const helper = document.createElement('input');
+            helper.value = text;
+            document.body.appendChild(helper);
+            helper.select();
+            try {
+                document.execCommand('copy');
+                showToast(msg, 'success');
+            } catch (_) {
+                showToast('주소창의 링크를 직접 복사해주세요.', 'warning');
+            }
+            document.body.removeChild(helper);
+        }
+
+        function openZoomModal(receiptId) {
+            const item = submissions.find(s => s.id === receiptId);
+            if (!item || !item.imageData) return;
+            document.getElementById('zoom-modal-img').src = item.imageData;
+            document.getElementById('zoom-modal').classList.remove('hidden');
+        }
+
+        function closeZoomModal() {
+            document.getElementById('zoom-modal').classList.add('hidden');
+            document.getElementById('zoom-modal-img').src = '';
+        }
+
+        function updateBadges() {
+            const historyBadge = document.getElementById('history-count-badge');
+            const myCount = submissions.filter(s => myReceiptCodes.includes(s.id)).length;
+            if (myCount > 0) {
+                historyBadge.textContent = myCount;
+                historyBadge.classList.remove('hidden');
+            } else {
+                historyBadge.classList.add('hidden');
+            }
+
+            const adminBadge = document.getElementById('admin-pending-badge');
+            const pendingCount = submissions.filter(s => s.status === 'pending').length;
+            if (pendingCount > 0) {
+                adminBadge.textContent = pendingCount;
+                adminBadge.classList.remove('hidden');
+            } else {
+                adminBadge.classList.add('hidden');
+            }
+        }
+
+        function showToast(message, type = 'info') {
+            const box = document.getElementById('toast-box');
+            const el = document.createElement('div');
+            const styles = {
+                info: 'bg-slate-900 text-white',
+                success: 'bg-emerald-600 text-white',
+                warning: 'bg-amber-600 text-white',
+                error: 'bg-rose-600 text-white'
+            };
+            el.className = `${styles[type] || styles.info} px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold max-w-xs w-full text-center pointer-events-auto`;
+            el.textContent = message;
+            box.appendChild(el);
+            setTimeout(() => el.remove(), 2600);
+        }
+
+        function escapeHtml(str) {
+            return String(str || '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
+        window.addEventListener('DOMContentLoaded', initSafeAge);
+    </script>
+</body>
+</html>
